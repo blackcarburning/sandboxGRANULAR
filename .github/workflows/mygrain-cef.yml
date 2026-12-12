@@ -48,6 +48,8 @@ jobs:
           }
           & "$env:RUNNER_TEMP/plugin/Release/cef-preview-test.exe"
           if ($LASTEXITCODE) { exit $LASTEXITCODE }
+          & "$env:RUNNER_TEMP/helper/Release/windows-file-drag-test.exe"
+          if ($LASTEXITCODE) { exit $LASTEXITCODE }
           $bundle = "$env:RUNNER_TEMP/release/MyGrain CEF.vst3"
           $validator = (Get-ChildItem "$env:RUNNER_TEMP/plugin" -Recurse -Filter validator.exe | Select-Object -First 1).FullName
           $metadata = (Get-ChildItem "$env:RUNNER_TEMP/plugin" -Recurse -Filter moduleinfotool.exe | Select-Object -First 1).FullName
