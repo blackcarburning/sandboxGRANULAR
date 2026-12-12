@@ -21,10 +21,11 @@ static NSColor* mgToolbarColor(unsigned rgb){return [NSColor colorWithSRGBRed:((
  NSDictionary* attrs=@{NSFontAttributeName:[NSFont systemFontOfSize:self.bounds.size.width<100?11:12 weight:NSFontWeightSemibold],NSForegroundColorAttributeName:mgToolbarColor(ink)};NSSize size=[self.title sizeWithAttributes:attrs];[self.title drawInRect:NSMakeRect((self.bounds.size.width-size.width)/2,(self.bounds.size.height-size.height)/2,size.width,size.height) withAttributes:attrs];
 }
 @end
-@interface MGCefSurface010 : NSView {
+@interface MGCefSurface010 : NSView <NSDraggingSource> {
 @public mygrain::Bridge* owner;
  NSTimer* pulse;NSTextField* status;NSTextField* details;NSTextField* interval;uint32_t frame,width,height,displayedInterval;
  std::vector<uint8_t> pixels;NSTrackingArea* tracking;BOOL hostKeyboard,focused;mygrain::cef::SpaceKey space;
+ uint32_t loopGesture,loopGestureSerial;NSEvent* loopEvent;
 }
 - (void)tick:(NSTimer*)timer;
 - (void)action:(NSControl*)button;
@@ -43,7 +44,22 @@ static NSColor* mgToolbarColor(unsigned rgb){return [NSColor colorWithSRGBRed:((
   NSString* helper=[bundle.resourcePath stringByAppendingPathComponent:@"MyGrainCEF.app/Contents/MacOS/MyGrainCEF"];
   session.start(helper.fileSystemRepresentation,owner->server->url());session.resize(self.bounds.size.width,self.bounds.size.height-mygrain::cef::toolbarHeight);session.visible(true);
  }
- auto* shared=session.ipc.data;if(shared&&frame!=shared->frame.load()){uint32_t w=0,h=0;if(session.ipc.copy(pixels,w,h)){width=w;height=h;frame=shared->frame.load();[self setNeedsDisplayInRect:NSMakeRect(0,mygrain::cef::toolbarHeight,self.bounds.size.width,self.bounds.size.height-mygrain::cef::toolbarHeight)];}}
+ auto* shared=session.ipc.data;
+ if(shared){
+  const auto request=shared->loopDragRequest.load(std::memory_order_acquire);
+  if(request){
+   NSString* file=request==loopGesture&&loopEvent&&([NSEvent pressedMouseButtons]&1)?[NSString stringWithUTF8String:shared->loopDragPath]:nil;
+   shared->loopDragRequest.store(0,std::memory_order_release);
+   if(file.length){
+    NSURL* url=[NSURL fileURLWithPath:file];NSDraggingItem* item=[[NSDraggingItem alloc] initWithPasteboardWriter:url];
+    auto point=[self convertPoint:loopEvent.locationInWindow fromView:nil];
+    NSImage* icon=[[NSWorkspace sharedWorkspace] iconForFile:file];[item setDraggingFrame:NSMakeRect(point.x,point.y,32,32) contents:icon];
+    owner->embedded.ipc.push({mygrain::cef::Up,int(point.x),int(point.y-mygrain::cef::toolbarHeight),0,1,0});
+    loopGesture=0;[self beginDraggingSessionWithItems:@[item] event:loopEvent source:self];[item release];return;
+   }
+  }
+ }
+ if(shared&&frame!=shared->frame.load()){uint32_t w=0,h=0;if(session.ipc.copy(pixels,w,h)){width=w;height=h;frame=shared->frame.load();[self setNeedsDisplayInRect:NSMakeRect(0,mygrain::cef::toolbarHeight,self.bounds.size.width,self.bounds.size.height-mygrain::cef::toolbarHeight)];}}
  auto remote=owner->engine.remote.get();std::string text=!session.error.empty()?session.error:session.attempted&&!session.running()?"CEF stopped. Reload the plugin instance; the last completed snapshot is retained.":!owner->engine.connected.load()?"Loading MyGrain CEF. Sign in, then Start MYGRAIN if requested.":mygrain::cef::toolbarActivity(remote,owner->engine.armed.load(),owner->engine.playing.load());
 
  NSString* label=[NSString stringWithUTF8String:text.c_str()];if(![status.stringValue isEqualToString:label])status.stringValue=label;
@@ -62,8 +78,13 @@ static NSColor* mgToolbarColor(unsigned rgb){return [NSColor colorWithSRGBRed:((
 - (void)mouse:(NSEvent*)event type:(mygrain::cef::EventType)type{
  NSPoint point=[self convertPoint:event.locationInWindow fromView:nil];if(point.y<mygrain::cef::toolbarHeight&&type!=mygrain::cef::Up)return;
  if(type==mygrain::cef::Down){[self.window makeFirstResponder:self];owner->embedded.ipc.push({mygrain::cef::Focus,0,0,1});}const int button=event.buttonNumber==1?2:event.buttonNumber==2?1:0;
- owner->embedded.ipc.push({type,int(point.x),int(point.y-mygrain::cef::toolbarHeight),button,int(event.clickCount),[self modifiers:event]});
+ if(button==0&&type==mygrain::cef::Down){loopGestureSerial=(loopGestureSerial%0x1fffffff)+1;loopGesture=loopGestureSerial;}
+ if(button==0&&(type==mygrain::cef::Down||type==mygrain::cef::Move)){[loopEvent release];loopEvent=[event retain];}
+ if(type==mygrain::cef::Up)loopGesture=0;
+ const int clicks=int(event.clickCount)|(button==0&&type==mygrain::cef::Down?int(loopGesture<<2):0);
+ owner->embedded.ipc.push({type,int(point.x),int(point.y-mygrain::cef::toolbarHeight),button,clicks,[self modifiers:event]});
 }
+- (NSDragOperation)draggingSession:(NSDraggingSession*)session sourceOperationMaskForDraggingContext:(NSDraggingContext)context{(void)session;(void)context;return NSDragOperationCopy;}
 - (void)mouseMoved:(NSEvent*)e{[self mouse:e type:mygrain::cef::Move];}
 - (void)mouseDragged:(NSEvent*)e{[self mouse:e type:mygrain::cef::Move];}
 - (void)rightMouseDragged:(NSEvent*)e{[self mouse:e type:mygrain::cef::Move];}
@@ -84,7 +105,7 @@ static NSColor* mgToolbarColor(unsigned rgb){return [NSColor colorWithSRGBRed:((
 }
 - (void)keyDown:(NSEvent*)e{if(!hostKeyboard&&space.toHost(owner->embedded.ipc,e.keyCode==49?32:0,false)){[super keyDown:e];return;}[self key:e up:NO];}
 - (void)keyUp:(NSEvent*)e{if(!hostKeyboard&&space.toHost(owner->embedded.ipc,e.keyCode==49?32:0,true)){[super keyUp:e];return;}[self key:e up:YES];}
-- (void)dealloc{[pulse invalidate];[pulse release];if(tracking){[self removeTrackingArea:tracking];[tracking release];}[super dealloc];}
+- (void)dealloc{[loopEvent release];[pulse invalidate];[pulse release];if(tracking){[self removeTrackingArea:tracking];[tracking release];}[super dealloc];}
 @end
 namespace mygrain {
 BridgeView::BridgeView(Bridge& b):owner(b){owner.addRef();rect=ViewRect(0,0,1240,860);}

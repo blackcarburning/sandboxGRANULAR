@@ -4,6 +4,7 @@
 #include "include/capi/cef_app_capi.h"
 #include "include/capi/cef_client_capi.h"
 #include "include/capi/cef_render_handler_capi.h"
+#include "include/capi/cef_drag_data_capi.h"
 #include "include/capi/cef_life_span_handler_capi.h"
 #include "include/capi/cef_load_handler_capi.h"
 #include "include/capi/cef_permission_handler_capi.h"
@@ -22,6 +23,7 @@
 #include <fstream>
 #include <sstream>
 #include <set>
+#include <map>
 #include <stdexcept>
 #ifdef _WIN32
 #include <shellapi.h>
@@ -103,22 +105,50 @@ std::filesystem::path downloadsDirectory(){
 #endif
 }
 std::set<std::filesystem::path> reservedDownloads;
-std::filesystem::path downloadDestination(std::string name){
+std::filesystem::path downloadDestination(std::string name,bool loopDrag=false){
  // Treat all suggested names as untrusted, including Windows separators on Mac.
  for(char& c:name)if(static_cast<unsigned char>(c)<32||std::string("/\\:*?\"<>|").find(c)!=std::string::npos)c='_';
  while(!name.empty()&&(name.back()=='.'||name.back()==' '))name.pop_back();
  if(name.empty()||name=="."||name=="..")name="mygrain-download";
  if(name.size()>180)name="mygrain-download"+std::filesystem::u8path(name).extension().string();
  // Prefix DOS device names on every OS so the saved file remains portable.
- auto stem=std::filesystem::u8path(name).stem().string(),upper=stem;for(char& c:upper)c=char(std::toupper(static_cast<unsigned char>(c)));
+ auto stem=pathString(std::filesystem::u8path(name).stem()),upper=stem;for(char& c:upper)c=char(std::toupper(static_cast<unsigned char>(c)));
  if(upper=="CON"||upper=="PRN"||upper=="AUX"||upper=="NUL"||(upper.size()==4&&(upper.rfind("COM",0)==0||upper.rfind("LPT",0)==0)&&upper[3]>='1'&&upper[3]<='9'))name="_"+name;
- auto directory=downloadsDirectory();std::filesystem::create_directories(directory);
+ auto directory=downloadsDirectory();if(loopDrag)directory/=L"MYGRAIN Loop Imports";std::filesystem::create_directories(directory);
  auto base=std::filesystem::u8path(name),candidate=directory/base;
  for(unsigned n=1;std::filesystem::exists(candidate)||reservedDownloads.count(candidate);++n){
   if(n>100000)throw std::runtime_error("Too many downloads with this name");
   candidate=directory/std::filesystem::u8path(pathString(base.stem())+" ("+std::to_string(n)+")"+pathString(base.extension()));
  }
  reservedDownloads.insert(candidate);return candidate;
+}
+constexpr auto trustedLoopSource="https://openclaw.blackcarburning.com/mygrain-bastardloops/api/source-sample?";
+constexpr auto trustedLoopPage="https://openclaw.blackcarburning.com/mygrain/";
+struct LoopStage { std::string url, token; std::filesystem::path path; bool ready=false; };
+std::map<uint32_t,LoopStage> stagedLoops;
+uint32_t leftGesture=0;
+std::string takeString(cef_string_userfree_t value){auto result=utf8(value);if(value)cef_string_userfree_utf16_free(value);return result;}
+std::string loopStageToken(const std::string& url){
+ const bool rendered=url.rfind("blob:https://openclaw.blackcarburning.com/",0)==0;
+ if(!rendered&&url.rfind(trustedLoopSource,0)!=0)return {};
+ const auto arg=rendered?"#mygrainDawStage=":"&mygrainDawStage=";
+ const auto position=url.rfind(arg);
+ if(position==std::string::npos)return {};
+ const auto token=url.substr(position+std::char_traits<char>::length(arg));
+ return token.size()==32&&token.find_first_not_of("0123456789abcdef")==std::string::npos?token:std::string{};
+}
+bool trustedLoopDocument(){
+ if(!browser)return false;
+ auto* frame=browser->get_main_frame(browser);if(!frame)return false;
+ const auto url=takeString(frame->get_url(frame));frame->base.release(&frame->base);
+ return url.rfind(trustedLoopPage,0)==0;
+}
+void loopStageNotice(const std::string& token,bool ready){
+ if(trustedLoopDocument())script("window.dispatchEvent(new CustomEvent('mygrain-native-loop-stage',{detail:{token:"+quote(token)+",ready:"+(ready?"true":"false")+"}}))");
+}
+bool isWave(const std::filesystem::path& path){
+ std::ifstream file(path,std::ios::binary);char header[12]{};
+ return bool(file.read(header,sizeof(header)))&&(!memcmp(header,"RIFF",4)||!memcmp(header,"RF64",4)||!memcmp(header,"BW64",4))&&!memcmp(header+8,"WAVE",4);
 }
 void downloadNotice(const std::string& message,bool error=false){
  if(!browser)return;
@@ -168,7 +198,26 @@ void setup(){
  render.api.on_popup_size=[](cef_render_handler_t*,cef_browser_t*,const cef_rect_t* rect){popupRect=*rect;popupPixels.clear();};
  life.api.on_before_close=[](cef_life_span_handler_t*,cef_browser_t*){closed=true;};
  life.api.on_before_popup=[](cef_life_span_handler_t*,cef_browser_t*,cef_frame_t*,int,const cef_string_t*,const cef_string_t*,cef_window_open_disposition_t,int,const cef_popup_features_t*,cef_window_info_t*,cef_client_t**,cef_browser_settings_t*,cef_dictionary_value_t**,int*)->int{return 1;};
- load.api.on_load_end=[](cef_load_handler_t*,cef_browser_t*,cef_frame_t* frame,int http){if(frame->is_main(frame)){mapping.data->status.store(http==200?2:3);if(http==200&&target.find("#fx=")!=std::string::npos)script(fxClockScript);}};
+ load.api.on_load_end=[](cef_load_handler_t*,cef_browser_t*,cef_frame_t* frame,int http){if(frame->is_main(frame)){mapping.data->status.store(http==200?2:3);if(http==200&&target.find("#fx=")!=std::string::npos)script(fxClockScript);
+  if(http==200&&trustedLoopDocument())script("window.mygrainNativeLoopDrag=1;window.mygrainNativeRenderedLoopDrag=1;window.dispatchEvent(new Event('mygrain-native-loop-capability'))");
+ }};
+ render.api.start_dragging=[](cef_render_handler_t*,cef_browser_t*,cef_drag_data_t* drag,cef_drag_operations_mask_t,int,int)->int{
+  if(!leftGesture||!trustedLoopDocument()||mapping.data->loopDragRequest.load(std::memory_order_acquire))return 0;
+  const auto url=takeString(drag->get_link_url(drag));
+  if(loopStageToken(url).empty())return 0;
+  for(const auto& entry:stagedLoops){
+   if(!entry.second.ready||entry.second.url!=url)continue;
+#ifdef _WIN32
+   const auto& path=entry.second.path.native();
+#else
+   const auto path=pathString(entry.second.path);
+#endif
+   if(path.size()>=sizeof(mapping.data->loopDragPath)/sizeof(wchar_t))break;
+   std::copy(path.cbegin(),path.cend(),mapping.data->loopDragPath);mapping.data->loopDragPath[path.size()]=0;
+   mapping.data->loopDragRequest.store(leftGesture,std::memory_order_release);break;
+  }
+  return 0;
+ };
  // The trusted app needs loopback transport and Web MIDI. CEF 156 represents
  // both ordinary and SysEx MIDI prompts with CEF_PERMISSION_TYPE_MIDI_SYSEX.
  // Alloy has no browser permission UI: unhandled MIDI prompts are ignored.
@@ -179,11 +228,30 @@ void setup(){
   if((requested&~allowed)!=0)return 0;callback->cont(callback,CEF_PERMISSION_RESULT_ACCEPT);return 1;
  };
  downloads.api.can_download=[](cef_download_handler_t*,cef_browser_t*,const cef_string_t*,const cef_string_t*)->int{return 1;};
- downloads.api.on_before_download=[](cef_download_handler_t*,cef_browser_t*,cef_download_item_t*,const cef_string_t* name,cef_before_download_callback_t* callback)->int{
+ downloads.api.on_before_download=[](cef_download_handler_t*,cef_browser_t*,cef_download_item_t* item,const cef_string_t* name,cef_before_download_callback_t* callback)->int{
+  const auto original=takeString(item->get_original_url(item));const auto token=loopStageToken(original);
+  if(!token.empty()){
+   try{
+    if(!trustedLoopDocument()||original!=takeString(item->get_url(item))||takeString(item->get_mime_type(item))!="audio/wav")throw std::runtime_error("Not an original MYGRAIN WAV");
+    while(stagedLoops.size()>=16){const auto ready=std::find_if(stagedLoops.begin(),stagedLoops.end(),[](const auto& entry){return entry.second.ready;});if(ready==stagedLoops.end())throw std::runtime_error("Too many pending imports");stagedLoops.erase(ready);}
+    auto filename=utf8(name);auto extension=pathString(std::filesystem::u8path(filename).extension());
+    for(char& letter:extension)letter=char(std::tolower(static_cast<unsigned char>(letter)));
+    if(extension!=".wav")throw std::runtime_error("Not a WAV filename");
+    const auto path=downloadDestination(filename,true);String full(pathString(path));
+    stagedLoops.emplace(item->get_id(item),LoopStage{original,token,path,false});callback->cont(callback,full,0);
+   }catch(const std::exception&){loopStageNotice(token,false);}
+   return 1;
+  }
   try{auto path=downloadDestination(utf8(name));String full(pathString(path));callback->cont(callback,full,0);downloadNotice("Saving to Downloads: "+pathString(path.filename()));}
   catch(const std::exception& e){downloadNotice(std::string("Download failed: ")+e.what(),true);}return 1;
  };
  downloads.api.on_download_updated=[](cef_download_handler_t*,cef_browser_t*,cef_download_item_t* item,cef_download_item_callback_t*){
+  const auto staged=stagedLoops.find(item->get_id(item));
+  if(staged!=stagedLoops.end()){
+   if(item->is_complete(item)&&!staged->second.ready){const bool ready=isWave(staged->second.path);loopStageNotice(staged->second.token,ready);if(ready)staged->second.ready=true;else stagedLoops.erase(staged);}
+   else if(item->is_canceled(item)||item->is_interrupted(item)){loopStageNotice(staged->second.token,false);stagedLoops.erase(staged);}
+   return;
+  }
   if(item->is_complete(item)){auto* full=item->get_full_path(item);downloadNotice("Saved to "+utf8(full));cef_string_userfree_utf16_free(full);}
   else if(item->is_canceled(item))downloadNotice("Download cancelled or interrupted. Please retry.",true);
  };
@@ -199,7 +267,9 @@ void command(const Event& e,cef_browser_host_t* host){
  cef_mouse_event_t mouse{};mouse.x=e.x;mouse.y=e.y;mouse.modifiers=e.modifiers;
  switch(e.type){
  case Move:host->send_mouse_move_event(host,&mouse,e.a);break;
- case Down:case Up:host->send_mouse_click_event(host,&mouse,cef_mouse_button_type_t(e.a),e.type==Up,std::max(1,e.b));break;
+ case Down:case Up:
+  if(e.a==0)leftGesture=e.type==Down?(uint32_t(e.b)>>2):0;
+  host->send_mouse_click_event(host,&mouse,cef_mouse_button_type_t(e.a),e.type==Up,std::max(1,e.b&3));break;
  case Wheel:host->send_mouse_wheel_event(host,&mouse,e.a,e.b);break;
  case Focus:host->set_focus(host,e.a);break;
  case KeyDown:case KeyUp:case Char:{

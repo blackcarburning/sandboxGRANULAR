@@ -34,6 +34,12 @@ struct Shared {
  PreviewAudio preview;
  std::atomic<uint32_t> dialogKind{0};char dialogInput[2049]{};
  std::atomic<uint32_t> textEditing{0};
+#ifdef _WIN32
+ wchar_t loopDragPath[1024]{};
+#else
+ char loopDragPath[4096]{};
+#endif
+ std::atomic<uint32_t> loopDragRequest{0};
  uint8_t pixels[3][frameBytes];
 };
 static_assert(std::atomic<uint32_t>::is_always_lock_free,"IPC requires lock-free uint32");

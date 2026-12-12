@@ -3,7 +3,7 @@
 import argparse,hashlib,json,pathlib,zipfile,stat
 p=argparse.ArgumentParser();p.add_argument('--bundle',type=pathlib.Path,required=True);p.add_argument('--platform',choices=['windows','macos'],required=True);p.add_argument('--verification',type=pathlib.Path,required=True);p.add_argument('--sdk',type=pathlib.Path,required=True);p.add_argument('--output',type=pathlib.Path,required=True);p.add_argument('--fx',action='store_true');a=p.parse_args()
 name='MyGrain CEF FX' if a.fx else 'MyGrain CEF'
-version='0.1.2' if a.fx else '0.1.11'
+version='0.1.2' if a.fx else '0.1.12'
 cid='2642D59B6C824E319ADE03F7B8562C10' if a.fx else 'A44B25E13DE64853A16CC63921C9D4B2'
 source=pathlib.Path(__file__).parent;app=source.parents[1];assert a.bundle.name==name+'.vst3'
 info=json.loads((a.bundle/'Contents/Resources/moduleinfo.json').read_text());assert info['Version']==version and info['Classes'][0]['CID']==cid
@@ -20,11 +20,7 @@ else:
  assert files[name+'.vst3/Contents/MacOS/'+name][:4]==b'\xca\xfe\xba\xbe'
  files['Install '+name+'.command']=(source/'Install-MyGrain-CEF.command').read_text().replace('MyGrain CEF',name).encode();modes['Install '+name+'.command']=0o755
  install='macOS 13+. Close the DAW. From the extracted folder run ./"Install MyGrain CEF.command" (or bash "./Install MyGrain CEF.command"). Installs only this plugin in your user VST3 folder. Ad-hoc signed, not Developer-ID signed/notarized.'
-files['README-FIRST.txt']=('''MyGrain CEF 0.1.11 preview - '''+a.platform+'''\n\n'''+install+'''
-
-Live MIDI output: enable MIDI Out on L (1), X (2), Q (3), or The Cicada (4).
-Use Live mode; arm MYGRAIN, start DAW playback, and route MYGRAIN MIDI Out
-to your receiving track. The Cicada sends notes, modulation and pitch bend.
+files['README-FIRST.txt']=('''MyGrain CEF 0.1.12 preview - '''+a.platform+'''\n\n'''+install+'''
 
 Cicada LFO CC output: LFO 1 = channel 1 / CC 102, LFO 2 = channel 2 / CC 103,
 LFO 3 = channel 3 / CC 104, LFO 4 = channel 4 / CC 105. Notes stay on channel 4.
@@ -69,7 +65,7 @@ password or login token is embedded in your DAW project.
 The hosted app needs internet. Prepared Rendered audio can play offline/native
 without the browser; refresh its render after sound changes. Live needs real-time
 playback and retains Bridge timing/buffering limits. No new DAW automation.
-Native OS-file drag/drop and international IME are not integrated; use file pickers.
+Rendered loop drag: use Prepare loop for DAW in Jump, then Drag loop to DAW.\nFiles remain in Downloads/MYGRAIN Loop Imports. Copy media into your DAW project.\nPhysical DAW drops remain a manual acceptance check. International IME is not integrated.
 
 This is a separate plugin. MYGRAIN Bridge 0.8.0 and MYGRAIN FX 0.4.0 are unchanged.
 Keep all CEF runtime/helper/resources/credits in the bundle. CEF runtime or bridge

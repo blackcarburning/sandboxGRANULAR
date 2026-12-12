@@ -2,6 +2,7 @@
 namespace {
 struct CefSurface {
  Bridge& owner;bool hostKeyboard=false,focused=false,forwardingSpace=false;cef::SpaceKey space;HWND window=nullptr;uint32_t frame=0,w=0,h=0;std::vector<uint8_t> pixels;std::string status,details;ULONG_PTR graphicsToken=0;HFONT font=nullptr,smallFont=nullptr;uint32_t displayedInterval=0;HBRUSH background=CreateSolidBrush(RGB(16,22,33)),inputBackground=CreateSolidBrush(RGB(18,36,52));
+ uint32_t loopGestureSerial=0,loopGesture=0;
  explicit CefSurface(Bridge& b):owner(b){Gdiplus::GdiplusStartupInput input;Gdiplus::GdiplusStartup(&graphicsToken,&input,nullptr);font=CreateFontW(-13,0,0,0,FW_SEMIBOLD,FALSE,FALSE,FALSE,DEFAULT_CHARSET,OUT_DEFAULT_PRECIS,CLIP_DEFAULT_PRECIS,CLEARTYPE_QUALITY,DEFAULT_PITCH,L"Segoe UI");smallFont=CreateFontW(-12,0,0,0,FW_NORMAL,FALSE,FALSE,FALSE,DEFAULT_CHARSET,OUT_DEFAULT_PRECIS,CLIP_DEFAULT_PRECIS,CLEARTYPE_QUALITY,DEFAULT_PITCH,L"Segoe UI");}
  ~CefSurface(){DeleteObject(font);DeleteObject(smallFont);DeleteObject(background);DeleteObject(inputBackground);if(graphicsToken)Gdiplus::GdiplusShutdown(graphicsToken);}
  void layout(int width){const double scale=cef::toolbarScale(width);double left=12;for(auto item:cef::toolbarItems){MoveWindow(GetDlgItem(window,item.id),int(left),8,int(item.width*scale),36,TRUE);left+=(item.width+8)*scale;}for(int id:{230,231})MoveWindow(GetDlgItem(window,id),12,id==230?51:74,std::max(100,width-24),21,TRUE);}
@@ -25,7 +26,20 @@ struct CefSurface {
    wchar_t path[32768]{};GetModuleFileNameW(ghInst,path,32768);const auto helper=(std::filesystem::path(path).parent_path()/L"cef"/L"MyGrainCEF.exe").u8string();
    session.start(helper,owner.server->url());RECT r{};GetClientRect(window,&r);session.resize(r.right,r.bottom-cef::toolbarHeight);session.visible(true);
   }
-  auto* shared=session.ipc.data;
+ auto* shared=session.ipc.data;
+  if(shared){
+   const auto request=shared->loopDragRequest.load(std::memory_order_acquire);
+   if(request){
+    const bool dragging=request==loopGesture&&GetCapture()==window&&(GetAsyncKeyState(VK_LBUTTON)&0x8000);
+    std::wstring path;if(dragging)path.assign(shared->loopDragPath);
+    shared->loopDragRequest.store(0,std::memory_order_release);
+    if(!path.empty()){
+     POINT point{};GetCursorPos(&point);ScreenToClient(window,&point);
+     loopGesture=0;event(cef::Up,point.x,point.y,0,1);ReleaseCapture();
+     cef::dragLoopFile(path.c_str());return;
+    }
+   }
+  }
   if(shared&&shared->frame.load()!=frame){uint32_t width=0,height=0;if(session.ipc.copy(pixels,width,height)){w=width;h=height;frame=shared->frame.load();RECT dirty{0,cef::toolbarHeight,LONG(w),LONG(h+cef::toolbarHeight)};InvalidateRect(window,&dirty,FALSE);}}
   auto remote=owner.engine.remote.get();
   std::string next=!session.error.empty()?session.error:session.attempted&&!session.running()?"CEF stopped. Close and reload this plugin instance; the last completed DAW snapshot is retained.":!owner.engine.connected.load()?"Loading MyGrain CEF. Sign in, then Start MYGRAIN if requested.":cef::toolbarActivity(remote,owner.engine.armed.load(),owner.engine.playing.load());
@@ -52,9 +66,12 @@ struct CefSurface {
   case WM_COMMAND:switch(LOWORD(wp)){case 101:s->event(cef::Reload);break;case 102:s->owner.engine.remote.request(5);break;case 220:s->owner.engine.remote.request(11,0,!s->owner.engine.remote.get().companion.autoStore);break;case 222:s->interval();break;case 106:s->owner.engine.requestArm();break;case 104:s->owner.engine.requestStop();break;}return 0;
   case WM_SETFOCUS:s->focused=true;s->event(cef::Focus,0,cef::toolbarHeight,1);return 0;
   case WM_KILLFOCUS:s->focused=false;s->hostKeyboard=false;s->space={};s->event(cef::Focus);return 0;
-  case WM_MOUSEMOVE:if(y>=cef::toolbarHeight)s->event(cef::Move,x,y);return 0;
-  case WM_LBUTTONDOWN:case WM_RBUTTONDOWN:case WM_MBUTTONDOWN:case WM_LBUTTONDBLCLK:if(y>=cef::toolbarHeight){SetFocus(window);s->event(cef::Focus,0,cef::toolbarHeight,1);SetCapture(window);s->event(cef::Down,x,y,message==WM_RBUTTONDOWN?2:message==WM_MBUTTONDOWN?1:0,message==WM_LBUTTONDBLCLK?2:1);}return 0;
-  case WM_LBUTTONUP:case WM_RBUTTONUP:case WM_MBUTTONUP:ReleaseCapture();s->event(cef::Up,x,y,message==WM_RBUTTONUP?2:message==WM_MBUTTONUP?1:0,1);return 0;
+  case WM_MOUSEMOVE:if(y>=cef::toolbarHeight||s->loopGesture)s->event(cef::Move,x,y);return 0;
+  case WM_LBUTTONDOWN:case WM_RBUTTONDOWN:case WM_MBUTTONDOWN:case WM_LBUTTONDBLCLK:if(y>=cef::toolbarHeight){SetFocus(window);s->event(cef::Focus,0,cef::toolbarHeight,1);SetCapture(window);const int button=message==WM_RBUTTONDOWN?2:message==WM_MBUTTONDOWN?1:0;
+   if(button==0){s->loopGestureSerial=(s->loopGestureSerial%0x1fffffff)+1;s->loopGesture=s->loopGestureSerial;}
+   s->event(cef::Down,x,y,button,(message==WM_LBUTTONDBLCLK?2:1)|(button==0?int(s->loopGesture<<2):0));}return 0;
+  case WM_LBUTTONUP:case WM_RBUTTONUP:case WM_MBUTTONUP:s->loopGesture=0;ReleaseCapture();s->event(cef::Up,x,y,message==WM_RBUTTONUP?2:message==WM_MBUTTONUP?1:0,1);return 0;
+  case WM_CAPTURECHANGED:s->loopGesture=0;return 0;
   case WM_MOUSEWHEEL:case WM_MOUSEHWHEEL:{POINT p{x,y};ScreenToClient(window,&p);s->event(cef::Wheel,p.x,p.y,message==WM_MOUSEHWHEEL?short(HIWORD(wp)):0,message==WM_MOUSEWHEEL?short(HIWORD(wp)):0);return 0;}
   case WM_KEYDOWN:case WM_SYSKEYDOWN:case WM_KEYUP:case WM_SYSKEYUP:{
    if(s->hostKeyboard||s->forwardingSpace)return 0;

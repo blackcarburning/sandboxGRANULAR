@@ -138,6 +138,21 @@ async function run(state,signedOutOnly=false){
   await p.evaluate(({name,data})=>{for(let i=0;i<2;i++){const a=document.createElement('a');a.href=URL.createObjectURL(new Blob([Uint8Array.from(data)],{type:'audio/wav'}));a.download=name;document.body.append(a);a.click();a.remove();setTimeout(()=>URL.revokeObjectURL(a.href),30000)}},{name,data:[...previewWav]});
   const copies=[1,2].map(n=>path.join(downloads,name.replace(/\.wav$/,` (${n}).wav`)));
   try{await until(()=>copies.every(file=>fs.existsSync(file)&&fs.statSync(file).size===previewWav.length),'native Downloads WAVs without dialogs');}catch(error){fs.writeFileSync(path.join(out,'download-failure.json'),JSON.stringify({files:fs.readdirSync(downloads),notice:await p.evaluate(()=>document.getElementById('mygrainNativeDownloadStatus')?.textContent)},null,2));throw error;}
+  // Real native helper must save rendered same-origin blobs before acknowledging.
+  await p.waitForFunction(()=>window.mygrainNativeRenderedLoopDrag===1);
+  const stagedName='mygrain-rendered-drag-'+Date.now()+'.wav';
+  const token='0123456789abcdef0123456789abcdef';
+  await p.evaluate(({name,data,token})=>{
+   window.__nativeStageNotice=null;
+   window.addEventListener('mygrain-native-loop-stage',e=>{if(e.detail.token===token)window.__nativeStageNotice=e.detail;});
+   const a=document.createElement('a');a.href=URL.createObjectURL(new Blob([Uint8Array.from(data)],{type:'audio/wav'}))+'#mygrainDawStage='+token;
+   a.download=name;document.body.append(a);a.click();a.remove();
+  },{name:stagedName,data:[...previewWav],token});
+  await p.waitForFunction(()=>window.__nativeStageNotice!==null,null,{timeout:30000});
+  assert.equal((await p.evaluate(()=>__nativeStageNotice)).ready,true);
+  const stagedPath=path.join(downloads,'MYGRAIN Loop Imports',stagedName);
+  assert.deepEqual(fs.readFileSync(stagedPath),previewWav);
+  fs.writeFileSync(path.join(out,'native-loop-stage.json'),JSON.stringify({stagedPath,bytes:previewWav.length,exactBytes:true,completionAcknowledged:true,physicalDawDrop:false},null,2));
   await downloadCDP.detach();
   for(const file of copies)assert.deepEqual(fs.readFileSync(file),previewWav);
   assert.equal(fs.readFileSync(path.join(downloads,name),'utf8'),'existing file must survive');
