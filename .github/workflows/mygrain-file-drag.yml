@@ -1,0 +1,17 @@
+name: MyGrain Windows file drag diagnostic
+on:
+  workflow_dispatch:
+permissions:
+  contents: read
+jobs:
+  payload:
+    runs-on: windows-2025
+    steps:
+      - uses: actions/checkout@v4
+      - name: Build and exercise native Shell file payload
+        shell: pwsh
+        run: |
+          $vs = & "${env:ProgramFiles(x86)}/Microsoft Visual Studio/Installer/vswhere.exe" -latest -products '*' -requires Microsoft.VisualStudio.Component.VC.Tools.x86.x64 -property installationPath
+          $vc = "$vs/VC/Auxiliary/Build/vcvars64.bat"
+          cmd /c "`"$vc`" && cl /nologo /std:c++17 /EHsc /DUNICODE /D_UNICODE /DNOMINMAX /DWIN32_LEAN_AND_MEAN vst3\cef\windows_file_drag_test.cpp /Fe:`"$env:RUNNER_TEMP/file-drag-test.exe`" /link shell32.lib ole32.lib uuid.lib && `"$env:RUNNER_TEMP/file-drag-test.exe`""
+          exit $LASTEXITCODE

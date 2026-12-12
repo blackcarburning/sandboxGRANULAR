@@ -4,7 +4,8 @@
 #include <cstdio>
 
 int main(){
- if(FAILED(OleInitialize(nullptr)))return 1;
+ const auto init=OleInitialize(nullptr);std::printf("OleInitialize=0x%08lx\n",static_cast<unsigned long>(init));
+ if(FAILED(init))return 1;
  wchar_t folder[MAX_PATH]{},path[MAX_PATH]{};
  if(!GetTempPathW(MAX_PATH,folder)||!GetTempFileNameW(folder,L"mgd",0,path))return 2;
  IDataObject* data=nullptr;
