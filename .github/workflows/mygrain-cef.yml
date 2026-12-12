@@ -8,7 +8,7 @@ permissions:
   contents: read
 jobs:
   windows:
-    if: github.ref_name != 'mygrain-cef-cicada-lfo-018'
+    if: github.ref_name != 'mygrain-cef-cicada-lfo-018' && github.ref_name != 'mygrain-cef-loop-drag-diagnostic'
     runs-on: windows-2025
     timeout-minutes: 35
     steps:
@@ -87,7 +87,7 @@ jobs:
           compression-level: 0
           retention-days: 14
   macos-build:
-    if: github.ref_name != 'mygrain-cef-cicada-cc-0110'
+    if: github.ref_name != 'mygrain-cef-cicada-cc-0110' && github.ref_name != 'mygrain-cef-loop-drag-diagnostic'
     runs-on: macos-15
     timeout-minutes: 35
     steps:
@@ -163,3 +163,16 @@ jobs:
             ${{ runner.temp }}/release/evidence/
           compression-level: 0
           retention-days: 14
+
+  payload:
+    if: github.ref_name == 'mygrain-cef-loop-drag-diagnostic'
+    runs-on: windows-2025
+    steps:
+      - uses: actions/checkout@v4
+      - name: Build and exercise native Shell file payload
+        shell: pwsh
+        run: |
+          $vs = & "${env:ProgramFiles(x86)}/Microsoft Visual Studio/Installer/vswhere.exe" -latest -products '*' -requires Microsoft.VisualStudio.Component.VC.Tools.x86.x64 -property installationPath
+          $vc = "$vs/VC/Auxiliary/Build/vcvars64.bat"
+          cmd /c "`"$vc`" && cl /nologo /std:c++17 /EHsc /DUNICODE /D_UNICODE /DNOMINMAX /DWIN32_LEAN_AND_MEAN vst3\cef\windows_file_drag_test.cpp /Fe:`"$env:RUNNER_TEMP/file-drag-test.exe`" /link shell32.lib ole32.lib uuid.lib && `"$env:RUNNER_TEMP/file-drag-test.exe`""
+          exit $LASTEXITCODE
